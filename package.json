@@ -1,0 +1,13 @@
+{
+	"name": "pi-provider-clone",
+	"version": "0.1.0",
+	"type": "module",
+	"description": "Pi extension that clones a built-in provider with its own API key and/or base URL",
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*"
+	}
+}
