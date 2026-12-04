@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "clones": {
+    "deepseek-work": {
+      "source": "deepseek",
+      "name": "DeepSeek (work)",
+      "baseUrl": "https://gateway.example.com/v1",
+      "apiKey": "$DEEPSEEK_WORK_KEY",
+      "headers": {
+        "X-Team": "platform"
+      }
+    },
+    "deepseek-personal": {
+      "source": "deepseek",
+      "apiKey": "!cat ~/.secrets/deepseek",
+      "models": ["deepseek-flash"]
+    },
+    "anthropic-proxy": {
+      "source": "anthropic",
+      "baseUrl": "https://anthropic-gateway.example.com",
+      "inheritSourceKey": true,
+      "models": ["!claude-haiku"]
+    }
+  }
+}
