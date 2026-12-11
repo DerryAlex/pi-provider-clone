@@ -18,8 +18,15 @@
     "anthropic-proxy": {
       "source": "anthropic",
       "baseUrl": "https://anthropic-gateway.example.com",
+      "auth": "apiKey",
       "inheritSourceKey": true,
       "models": ["!claude-haiku"]
+    },
+    "anthropic-personal": {
+      "source": "anthropic",
+      "name": "Claude (personal subscription)",
+      "auth": "oauth",
+      "models": ["claude-sonnet-5", "!claude-haiku-4-5"]
     }
   }
 }

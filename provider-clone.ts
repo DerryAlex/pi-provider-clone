@@ -12,6 +12,7 @@ import type {
 	AnyModel,
 	AuthContext,
 	Model,
+	OAuthAuth,
 	Provider,
 	ProviderAuth,
 } from "@earendil-works/pi-ai";
@@ -85,18 +86,46 @@ function valueContext(ctx: AuthContext): ConfigValueContext {
 }
 
 /**
- * Clone auth is a static API key with its own credential scope.
+ * Which auth methods a clone exposes.
+ *
+ * `auto` (default) mirrors the source: an API key when the source has one (or
+ * a key is configured here), OAuth when the source supports it. OAuth-only
+ * sources get no fabricated API-key login, matching how Pi composes built-in
+ * providers. An explicit `apiKey`/`oauth` restricts the clone to one method.
+ */
+export interface CloneAuthMethods {
+	apiKey: boolean;
+	oauth: boolean;
+}
+
+export function cloneAuthMethods(
+	definition: ProviderCloneDefinition,
+	source: Pick<Provider, "auth">,
+): CloneAuthMethods {
+	if (definition.auth === "apiKey") return { apiKey: true, oauth: false };
+	if (definition.auth === "oauth") return { apiKey: false, oauth: true };
+	return {
+		apiKey:
+			source.auth.apiKey !== undefined ||
+			definition.apiKey !== undefined ||
+			definition.inheritSourceKey === true,
+		oauth: source.auth.oauth !== undefined,
+	};
+}
+
+/**
+ * Clone API-key auth with its own credential scope.
  *
  * Resolution order: `apiKey` from the clone config, then the key stored by
  * `/login <clone id>`, then (only with `inheritSourceKey`) the source
  * provider's own credentials. Provider-scoped environment values and headers
  * from the source are inherited, but never its API key.
  */
-function createCloneAuth(
+function createCloneApiKeyAuth(
 	source: Provider,
 	targetId: string,
 	definition: ProviderCloneDefinition,
-): ProviderAuth {
+): ApiKeyAuth {
 	const inherited = source.auth.apiKey;
 	const rawKey = definition.apiKey;
 	const inheritSourceKey = definition.inheritSourceKey === true;
@@ -185,7 +214,82 @@ function createCloneAuth(
 		},
 	};
 
-	return { apiKey };
+	return apiKey;
+}
+
+/**
+ * Clone OAuth auth: the source provider's sign-in flow with its credential
+ * scope moved to the clone id.
+ *
+ * `Models` stores, refreshes, and resolves the credential under the clone's
+ * provider id, so signing in to a clone never touches the built-in provider's
+ * account. Login/refresh behavior (device code, browser callback, refresh
+ * tokens) is delegated unchanged; only the display name and request headers
+ * are clone-specific.
+ */
+function createCloneOAuthAuth(
+	source: Provider,
+	targetId: string,
+	definition: ProviderCloneDefinition,
+): OAuthAuth | undefined {
+	const inherited = source.auth.oauth;
+	if (!inherited) return undefined;
+
+	// `toAuth` receives no AuthContext, so clone header references resolve
+	// against the process environment, like provider-scoped auth.json values.
+	const resolveCloneHeaders = () =>
+		resolveConfigValueHeaders(definition.headers, {
+			env: async (name) => process.env[name],
+		});
+
+	return {
+		name: `${inherited.name} (${targetId})`,
+		...(inherited.isSubscription === undefined
+			? {}
+			: { isSubscription: inherited.isSubscription }),
+		...(inherited.loginLabel === undefined ? {} : { loginLabel: inherited.loginLabel }),
+		...(inherited.signedInLabel === undefined
+			? {}
+			: { signedInLabel: inherited.signedInLabel }),
+		login: (interaction, options) => inherited.login(interaction, options),
+		refresh: (credential, signal) => inherited.refresh(credential, signal),
+		toAuth: async (credential) => {
+			const auth = await inherited.toAuth(credential);
+			const headers = mergeHeaders(auth.headers, await resolveCloneHeaders());
+			const resolved = { ...auth, ...(headers ? { headers } : {}) };
+			// A source credential can carry an account-specific endpoint (GitHub
+			// Copilot). A configured `baseUrl` must win over it.
+			if (definition.baseUrl !== undefined) delete resolved.baseUrl;
+			return resolved;
+		},
+	};
+}
+
+function createCloneAuth(
+	source: Provider,
+	targetId: string,
+	definition: ProviderCloneDefinition,
+	methods: CloneAuthMethods,
+): ProviderAuth {
+	if (definition.auth === "oauth" && !source.auth.oauth) {
+		throw new ProviderCloneError(
+			`Cannot clone provider "${source.id}" with auth "oauth": it has no OAuth login.`,
+		);
+	}
+
+	const auth: ProviderAuth = {};
+	if (methods.apiKey) auth.apiKey = createCloneApiKeyAuth(source, targetId, definition);
+	const oauth = methods.oauth
+		? createCloneOAuthAuth(source, targetId, definition)
+		: undefined;
+	if (oauth) auth.oauth = oauth;
+
+	if (!auth.apiKey && !auth.oauth) {
+		throw new ProviderCloneError(
+			`Cannot clone provider "${source.id}": it exposes neither API-key nor OAuth auth.`,
+		);
+	}
+	return auth;
 }
 
 export interface BuildClonedProviderOptions {
@@ -206,6 +310,7 @@ export function buildClonedProvider(options: BuildClonedProviderOptions): BuiltC
 
 	const baseUrlOverride = definition.baseUrl;
 	const selection = parseModelSelection(definition.models);
+	const methods = cloneAuthMethods(definition, source);
 	const overriddenHeaderNames = new Set(
 		Object.keys(definition.headers ?? {}).map((name) => name.toLowerCase()),
 	);
@@ -243,9 +348,9 @@ export function buildClonedProvider(options: BuildClonedProviderOptions): BuiltC
 		);
 	}
 
-	if (source.auth.apiKey === undefined) {
+	if (methods.apiKey && source.auth.apiKey === undefined) {
 		warnings.push(
-			`Provider "${sourceId}" has no API-key auth; the clone only supports a static API key, so requests may fail.`,
+			`Provider "${sourceId}" has no API-key auth; the clone's static key may be rejected by the source implementation.`,
 		);
 	}
 
@@ -278,7 +383,7 @@ export function buildClonedProvider(options: BuildClonedProviderOptions): BuiltC
 			? {}
 			: { baseUrl: baseUrlOverride ?? source.baseUrl }),
 		...(source.headers === undefined ? {} : { headers: source.headers }),
-		auth: createCloneAuth(source, targetId, definition),
+		auth: createCloneAuth(source, targetId, definition, methods),
 
 		getModels: () => rewriteAll(source.getModels()),
 

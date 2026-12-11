@@ -34,6 +34,7 @@ import {
 import { clearConfigValueCache } from "./config-value.ts";
 import {
 	buildClonedProvider,
+	cloneAuthMethods,
 	describeCloneCredential,
 } from "./provider-clone.ts";
 
@@ -191,21 +192,35 @@ export default async function providerClonesExtension(pi: ExtensionAPI): Promise
 		);
 		if (baseUrlInput === undefined) return;
 
-		const authLabels = [
-			`Store a key later with /login ${targetId} (recommended)`,
-			"Environment variable, ${VAR} or !command reference",
-			"Literal API key (stored in provider-clones.json)",
-		];
-		const authChoice = await ctx.ui.select("How should the clone authenticate?", authLabels);
-		if (authChoice === undefined) return;
+		const authChoices: { id: "oauth" | "login" | "env" | "literal"; label: string }[] = [];
+		if (source.auth.oauth) {
+			authChoices.push({
+				id: "oauth",
+				label: `Subscription / account sign-in later (/login ${targetId})`,
+			});
+		}
+		if (source.auth.apiKey || !source.auth.oauth) {
+			authChoices.push(
+				{ id: "login", label: `Store an API key later with /login ${targetId} (recommended)` },
+				{ id: "env", label: "Environment variable, ${VAR} or !command reference" },
+				{ id: "literal", label: "Literal API key (stored in provider-clones.json)" },
+			);
+		}
+		const authChoiceLabel = await ctx.ui.select(
+			"How should the clone authenticate?",
+			authChoices.map((choice) => choice.label),
+		);
+		if (authChoiceLabel === undefined) return;
+		const authChoice = authChoices.find((choice) => choice.label === authChoiceLabel);
+		if (!authChoice) return;
 
 		let apiKey: string | undefined;
-		if (authChoice === authLabels[1]) {
+		if (authChoice.id === "env") {
 			const reference = await ctx.ui.input("API key reference", "$MY_PROVIDER_API_KEY");
 			if (reference === undefined) return;
 			apiKey = reference.trim() || undefined;
 			if (!apiKey) ctx.ui.notify(`No reference entered; use /login ${targetId} instead.`, "warning");
-		} else if (authChoice === authLabels[2]) {
+		} else if (authChoice.id === "literal") {
 			const literal = await ctx.ui.input(
 				"API key (written as plain text to provider-clones.json)",
 				"",
@@ -215,6 +230,7 @@ export default async function providerClonesExtension(pi: ExtensionAPI): Promise
 		}
 
 		const definition: ProviderCloneDefinition = { source: source.id };
+		if (source.auth.oauth) definition.auth = authChoice.id === "oauth" ? "oauth" : "apiKey";
 		if (nameInput.trim()) definition.name = nameInput.trim();
 		if (baseUrlInput.trim()) definition.baseUrl = baseUrlInput.trim();
 		if (apiKey) definition.apiKey = apiKey;
@@ -250,10 +266,14 @@ export default async function providerClonesExtension(pi: ExtensionAPI): Promise
 
 		clearConfigValueCache();
 		reportWarnings(ctx, warningIndex);
+		const nextStep =
+			definition.auth === "oauth"
+				? `Run /login ${targetId} to sign in, then pick a model with /model.`
+				: definition.apiKey
+					? "Pick a model with /model."
+					: `Run /login ${targetId} to store its key, then pick a model with /model.`;
 		ctx.ui.notify(
-			definition.apiKey
-				? `Provider clone "${targetId}" registered from "${source.id}". Pick a model with /model.`
-				: `Provider clone "${targetId}" registered from "${source.id}". Run /login ${targetId} to store its key, then pick a model with /model.`,
+			`Provider clone "${targetId}" registered from "${source.id}". ${nextStep}`,
 			"info",
 		);
 	}
@@ -270,15 +290,24 @@ export default async function providerClonesExtension(pi: ExtensionAPI): Promise
 			const source = sources.get(definition.source);
 			const status = ctx.modelRegistry.getProviderAuthStatus(targetId);
 			const active = registered.get(targetId);
+			const methods = source ? cloneAuthMethods(definition, source) : undefined;
 			const clonedModels = active ? (active.getAllModels?.() ?? active.getModels()).length : undefined;
 			const origin = definition.name ?? `${source?.name ?? definition.source} (${targetId})`;
+
+			const authParts: string[] = [];
+			if (methods?.oauth ?? (definition.auth === "oauth")) {
+				authParts.push("subscription sign-in (/login)");
+			}
+			if (methods?.apiKey ?? (definition.auth !== "oauth")) {
+				authParts.push(describeCloneCredential(definition));
+			}
 
 			lines.push("");
 			lines.push(`${registered.has(targetId) ? "●" : "○"} ${targetId}  →  ${definition.source}`);
 			lines.push(`    name: ${origin}`);
 			lines.push(`    baseUrl: ${definition.baseUrl ?? "source default"}`);
 			lines.push(
-				`    api key: ${describeCloneCredential(definition)}${
+				`    auth: ${authParts.join(" + ")}${
 					status?.configured ? " [configured]" : " [login required]"
 				}`,
 			);

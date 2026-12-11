@@ -22,6 +22,12 @@ export interface ProviderCloneDefinition {
 	name?: string;
 	/** Base URL override for the provider and every cloned model. */
 	baseUrl?: string;
+	/**
+	 * Auth methods the clone exposes. `auto` (default) mirrors the source:
+	 * API key when the source has one (or one is configured here), OAuth when
+	 * the source supports it. `apiKey`/`oauth` restrict the clone to one method.
+	 */
+	auth?: "auto" | "apiKey" | "oauth";
 	/** API key reference: literal, `$ENV`, `${ENV}` or `!command`. */
 	apiKey?: string;
 	/** Extra request headers; values use the same `$ENV` / `!command` syntax. */
@@ -41,11 +47,14 @@ const DEFINITION_KEYS = new Set([
 	"source",
 	"name",
 	"baseUrl",
+	"auth",
 	"apiKey",
 	"headers",
 	"models",
 	"inheritSourceKey",
 ]);
+const AUTH_POLICIES = ["auto", "apiKey", "oauth"] as const;
+type AuthPolicy = (typeof AUTH_POLICIES)[number];
 const STORE_KEYS = new Set(["$schema", "version", "clones"]);
 
 export class CloneConfigError extends Error {
@@ -131,6 +140,14 @@ function parseDefinition(targetId: string, value: unknown): ProviderCloneDefinit
 	definition.name = optionalString(value.name, `${label}.name`);
 	definition.baseUrl = optionalString(value.baseUrl, `${label}.baseUrl`);
 
+	const auth = optionalString(value.auth, `${label}.auth`);
+	if (auth !== undefined) {
+		if (!AUTH_POLICIES.includes(auth as AuthPolicy)) {
+			throw new Error(`${label}.auth must be one of "auto", "apiKey", "oauth"`);
+		}
+		definition.auth = auth as AuthPolicy;
+	}
+
 	const apiKey = optionalString(value.apiKey, `${label}.apiKey`);
 	definition.apiKey = apiKey;
 
@@ -142,6 +159,13 @@ function parseDefinition(targetId: string, value: unknown): ProviderCloneDefinit
 			throw new Error(`${label}.inheritSourceKey must be a boolean`);
 		}
 		definition.inheritSourceKey = value.inheritSourceKey;
+	}
+
+	if (definition.auth === "oauth" && definition.apiKey !== undefined) {
+		throw new Error(`${label}.apiKey cannot be combined with auth "oauth"`);
+	}
+	if (definition.auth === "oauth" && definition.inheritSourceKey === true) {
+		throw new Error(`${label}.inheritSourceKey cannot be combined with auth "oauth"`);
 	}
 
 	// Keep the store free of explicit `undefined` values for stable diffs.
